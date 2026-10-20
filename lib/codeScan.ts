@@ -1,5 +1,6 @@
 import jsQR from "jsqr";
 import type { Detection, Rect } from "./types";
+import { locateCodes } from "./codeLocate";
 
 // ---------------------------------------------------------------------------
 // QR code and barcode finding.
@@ -14,7 +15,14 @@ import type { Detection, Rect } from "./types";
 // ---------------------------------------------------------------------------
 
 export type Raster = { data: Uint8ClampedArray; width: number; height: number };
-export type CodeHit = { kind: "QR code" | "Barcode"; format: string; payload: string; rect: Rect };
+export type CodeHit = {
+  kind: "QR code" | "Barcode";
+  format: string;
+  payload: string;
+  rect: Rect;
+  /** Found by shape only: no decoder could read it, but it is still a code and still gets redacted. */
+  unreadable?: boolean;
+};
 export type ScanResult = { hits: CodeHit[]; barcodeEngine: "ready" | "unavailable" };
 type Source = HTMLImageElement | HTMLCanvasElement;
 
@@ -215,6 +223,8 @@ export function dedupeHits(hits: CodeHit[]): CodeHit[] {
     if (same) {
       same.rect = unionRect(same.rect, hit.rect);
       if (!same.payload && hit.payload) same.payload = hit.payload;
+      same.unreadable = Boolean(same.unreadable && hit.unreadable);
+      if (!hit.unreadable) { same.kind = hit.kind; same.format = hit.format; }
       continue;
     }
     out.push({ ...hit });
@@ -269,16 +279,32 @@ export async function scanCodes(source: Source, options: { isCancelled?: () => b
 
   const hits: CodeHit[] = [];
   let engineWorked = true;
+  let overview: Raster | null = null;
   for (const plan of plans) {
     if (options.isCancelled?.()) break;
     const raster = rasterOf(source, plan.crop, plan.scale);
     if (!raster) continue;
+    if (!overview) overview = raster; // the first plan is always the whole image
     for (const hit of decodeQR(raster)) hits.push(transform(hit, plan.scale, plan.crop.x, plan.crop.y));
     const barcodes = await decodeBarcodes(raster);
     if (barcodes === null) engineWorked = false;
     else for (const hit of barcodes) hits.push(transform(hit, plan.scale, plan.crop.x, plan.crop.y));
   }
-  return { hits: dedupeHits(hits), barcodeEngine: engineWorked ? "ready" : "unavailable" };
+  const decoded = dedupeHits(hits);
+
+  // A decoder only reports codes it can read. Anything code-shaped that it could not read (blurry, tiny,
+  // glared, damaged, partly covered, stylised) is still sensitive, so find those by structure and keep them.
+  if (overview && !options.isCancelled?.()) {
+    const scale = Math.min(1, MAX_SIDE / longest);
+    const extra: CodeHit[] = [];
+    for (const found of locateCodes(overview)) {
+      const rect = { x: found.rect.x / scale, y: found.rect.y / scale, width: found.rect.width / scale, height: found.rect.height / scale };
+      const covered = decoded.some((d) => shareInside(rect, d.rect) >= 0.5 || shareInside(d.rect, rect) >= 0.5);
+      if (!covered) extra.push({ kind: found.kind, format: found.format, payload: "", rect, unreadable: true });
+    }
+    return { hits: dedupeHits([...decoded, ...extra]), barcodeEngine: engineWorked ? "ready" : "unavailable" };
+  }
+  return { hits: decoded, barcodeEngine: engineWorked ? "ready" : "unavailable" };
 }
 
 // ---- turning hits into reviewable detections ----
@@ -288,12 +314,14 @@ const MAX_TEXT = 90;
 export function codeDetections(hits: CodeHit[]): Detection[] {
   return hits.map((hit, index) => {
     const payload = hit.payload.replace(/\s+/g, " ").trim() || "(binary data)";
-    const label = hit.kind === "Barcode" ? `${hit.format}: ${payload}` : payload;
+    const label = hit.unreadable
+      ? `Possible ${hit.kind === "QR code" ? "QR code" : hit.format === "1D barcode" ? "barcode" : "2D code"} (couldn't be read)`
+      : hit.kind === "Barcode" ? `${hit.format}: ${payload}` : payload;
     return {
       id: `${hit.kind}-${index}-${Math.round(hit.rect.x)}-${Math.round(hit.rect.y)}`,
       category: hit.kind,
       text: label.length > MAX_TEXT ? `${label.slice(0, MAX_TEXT - 1)}…` : label,
-      confidence: "Pattern match" as const,
+      confidence: hit.unreadable ? ("Heuristic" as const) : ("Pattern match" as const),
       rect: hit.rect,
       selected: true,
     };
