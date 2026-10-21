@@ -8,6 +8,7 @@ import { categoryIcons } from "@/lib/categoryIcons";
 import { codeDetections, mergeCodeDetections, scanCodes } from "@/lib/codeScan";
 import { detectPatterns, type OCRWord } from "@/lib/detectPatterns";
 import { downloadBlob } from "@/lib/download";
+import { detectFaces } from "@/lib/faceDetection";
 import type { Detection, Rect } from "@/lib/types";
 
 type PageData = {
@@ -63,6 +64,7 @@ export default function PdfPage() {
       workerRef.current = worker;
       const result: PageData[] = [];
       let barcodeEngineDown = false;
+      let faceDetectionError = "";
       for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
         if (run !== generation.current) { await worker.terminate(); return; }
         setProgress(`Scanning page ${pageNo} of ${pdf.numPages}…`);
@@ -74,6 +76,13 @@ export default function PdfPage() {
         if (!ctx) throw new Error("Could not render a PDF page.");
         ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport, background: "#ffffff" }).promise;
+        let faces: Detection[] = [];
+        try {
+          faces = await detectFaces(canvas, `p${pageNo}-face`);
+        } catch (error) {
+          faceDetectionError = error instanceof Error ? error.message : String(error);
+        }
+        if (run !== generation.current) { await worker.terminate(); return; }
         // QR codes and barcodes on the page, found from pixels (OCR cannot read them).
         let codes: Detection[] = [];
         try {
@@ -87,7 +96,7 @@ export default function PdfPage() {
           text: w.text.trim(), bbox: { x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 },
         }));
         const textFound = detectPatterns(words).map((d, i) => ({ ...d, id: `p${pageNo}-${i}-${d.id}`, selected: true }));
-        const found = mergeCodeDetections(textFound, codes);
+        const found = [...mergeCodeDetections(textFound, codes), ...faces];
         result.push({ number: pageNo, width: canvas.width, height: canvas.height, canvas, detections: found });
       }
       await worker.terminate(); workerRef.current = null;
@@ -95,7 +104,9 @@ export default function PdfPage() {
       setPages(result);
       const total = result.reduce((n, p) => n + p.detections.length, 0);
       const codeTotal = result.reduce((n, p) => n + p.detections.filter((d) => d.category === "QR code" || d.category === "Barcode").length, 0);
+      const faceTotal = result.reduce((n, p) => n + p.detections.filter((d) => d.category === "Face").length, 0);
       setProgress(`Scan done — ${total} spot${total === 1 ? "" : "s"} flagged across ${result.length} page${result.length === 1 ? "" : "s"}.` +
+        (faceDetectionError ? ` Face detection failed: ${faceDetectionError}. Check your connection and review pages for faces.` : faceTotal ? ` ${faceTotal} face${faceTotal === 1 ? "" : "s"} detected.` : " No faces detected automatically; review pages and draw boxes where needed.") +
         (codeTotal ? ` ${codeTotal} ${codeTotal === 1 ? "is a QR code or barcode" : "are QR codes or barcodes"}.` : "") +
         (barcodeEngineDown ? " Barcode scanning couldn't start here, so only QR codes were checked." : ""));
     } catch (e) {

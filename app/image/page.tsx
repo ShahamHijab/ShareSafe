@@ -8,6 +8,7 @@ import { categoryIcons } from "@/lib/categoryIcons";
 import { codeDetections, mergeCodeDetections, scanCodes, type ScanResult } from "@/lib/codeScan";
 import { detectPatterns, type OCRWord } from "@/lib/detectPatterns";
 import { downloadBlob } from "@/lib/download";
+import { detectFaces } from "@/lib/faceDetection";
 import { renderRedactedPNG } from "@/lib/imageExport";
 import type { Detection, Rect } from "@/lib/types";
 
@@ -80,6 +81,15 @@ export default function ImagePage() {
       if (image.naturalWidth > 12000 || image.naturalHeight > 12000 || image.naturalWidth * image.naturalHeight > 60_000_000) {
         throw new Error("This image has very large dimensions. Choose an image under 60 megapixels.");
       }
+      setMessage("Looking for faces…");
+      let faceFound: Detection[] = [];
+      let faceDetectionError = "";
+      try {
+        faceFound = await detectFaces(image);
+      } catch (error) {
+        faceDetectionError = error instanceof Error ? error.message : String(error);
+      }
+      if (generation !== scanGeneration.current) return;
       // QR codes and barcodes carry payment links and tokens that OCR cannot read. This needs no network,
       // so it runs first: a code is still found even if the OCR language data fails to download.
       setMessage("Looking for QR codes and barcodes…");
@@ -165,15 +175,24 @@ export default function ImagePage() {
           return sameText || (smallerArea > 0 && (iw * ih) / smallerArea >= 0.55);
         })
       );
-      const finalDetections = mergeCodeDetections([...primaryDetections, ...supplemental], codeFound);
+      const finalDetections = [
+        ...mergeCodeDetections([...primaryDetections, ...supplemental], codeFound),
+        ...faceFound,
+      ];
       const wordCount = Math.max(primaryWords.length, sparseWords.length);
+      const faceCount = faceFound.length;
+      const faceNote = faceDetectionError
+        ? ` Face detection failed: ${faceDetectionError}. Check your connection and draw boxes over any faces.`
+        : faceCount ? ` ${faceCount} face${faceCount === 1 ? "" : "s"} detected.` : " No faces detected automatically; check the image and draw boxes over any faces.";
       const codeNote = codeFound.length ? ` ${codeFound.length} ${codeFound.length === 1 ? "is a QR code or barcode" : "are QR codes or barcodes"}.` : "";
       const engineNote = codeScan.barcodeEngine === "unavailable" ? " Barcode scanning couldn't start here, so only QR codes were checked." : "";
       setDetections(finalDetections);
       setStatus("ready");
-      setMessage(wordCount || codeFound.length
-        ? `Scan done — ${finalDetections.length} spot${finalDetections.length === 1 ? "" : "s"} flagged.${codeNote} Tap any box to toggle it.${engineNote}`
-        : `No readable English text found. Draw boxes manually to cover anything.${engineNote}`);
+      setMessage(wordCount || codeFound.length || faceCount
+        ? `Scan done — ${finalDetections.length} spot${finalDetections.length === 1 ? "" : "s"} flagged.${faceNote}${codeNote} Tap any box to toggle it.${engineNote}`
+        : faceDetectionError
+          ? `No readable English text found.${faceNote}${engineNote}`
+          : `No readable English text found.${faceNote}${engineNote}`);
     } catch (error) {
       if (generation !== scanGeneration.current) return;
       setStatus("error");

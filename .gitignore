@@ -1,2 +1,5 @@
 node_modules
 .next
+public/ort-wasm-simd-threaded.wasm
+public/ort.wasm.min.js
+public/ort-wasm-simd-threaded.mjs

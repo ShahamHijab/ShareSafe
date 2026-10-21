@@ -10,6 +10,7 @@ A local-first screenshot redaction website built with Next.js, TypeScript, React
 - PDF redaction at `/pdf`: up to 40 MB and 40 pages, local page rendering and English OCR, the same sensitive-pattern checks, review/toggle/delete suggestions, manual redaction boxes, and protected PDF export.
 - PDF export rebuilds a fresh PDF from flattened page images, burning selected redactions into pixels and excluding source metadata, attachments, scripts, forms, annotations, hidden layers, and source text objects.
 - English OCR using Tesseract.js in the browser with progress feedback and reset/cancel.
+- Face detection in uploaded images and rendered PDF pages. Face boxes are selected for redaction by default and can be reviewed or toggled.
 - Pattern checks for email, Pakistani mobile and common landline formats, likely Pakistani address blocks, CNIC formats, IPv4 addresses, URLs, and common secret/token patterns.
 - Select, deselect, or remove suggested redactions; draw manual rectangle redactions.
 - New PNG output rendered at the original image dimensions with selected rectangles painted as opaque black pixels.
@@ -20,7 +21,7 @@ A local-first screenshot redaction website built with Next.js, TypeScript, React
 
 - Node.js 18.17+ (Node 20 LTS recommended)
 - npm
-- Internet access on first install. Tesseract.js may also fetch its JavaScript worker and English language data on first OCR use. The image and recognized text are not sent with those asset requests.
+- Internet access on first install. Face detection uses a model included with the app and a local WASM runtime; Tesseract.js may fetch its JavaScript worker and English language data on first OCR use. These requests load code/data assets only; image pixels and OCR text are not sent.
 
 ## Setup — Windows PowerShell
 
@@ -48,7 +49,7 @@ The development server can be stopped with `Ctrl+C`.
 ## Usage
 
 1. On the home page choose **Image**, then select or drop a PNG, JPG, or JPEG image (up to 15 MB).
-2. Wait for the English OCR scan to finish. OCR happens in the browser.
+2. Wait for face detection and English OCR to finish in the browser. Detected face boxes are selected by default.
 3. Review suggested regions. Checked suggestions are selected for redaction; click a suggestion or checkbox to toggle it. Remove an item with the × button.
 4. Select **Draw a redaction**, then drag over any region to cover manually. Drawn boxes are added to the review list.
 5. Create the protected PNG and download it. Reopen the exported PNG to verify the selected regions are covered.
@@ -57,7 +58,7 @@ The development server can be stopped with `Ctrl+C`.
 ## PDF redaction
 
 1. Choose **PDF** on the home page or visit `/pdf`.
-2. Select a PDF (up to 40 MB and 40 pages). Pages are rendered and English OCR runs locally in the browser. The matching PDF.js worker may be fetched from a CDN; document bytes and OCR text are not sent with that request.
+2. Select a PDF (up to 40 MB and 40 pages). Pages are rendered locally in the browser and scanned for faces and English text. The matching PDF.js worker may be fetched from a CDN; document bytes and OCR text are not sent with that request.
 3. Review suggestions page by page. Toggle or remove detections, or use **Draw redaction** to add manual boxes.
 4. Create and download the protected PDF. The exporter creates a new PDF and embeds each page as a raster image with selected black boxes already burned in. This is designed to remove source metadata and non-visible PDF objects, not just edit the document info dictionary.
 
@@ -73,6 +74,7 @@ The development server can be stopped with `Ctrl+C`.
 - `app/globals.css` — light/dark theme tokens and all styles.
 - `app/layout.tsx` — root layout and page metadata.
 - `lib/detectPatterns.ts` — deterministic OCR-word text matching and union of word bounding boxes.
+- `lib/faceDetection.ts` — local YuNet/ONNX face detection and padded review boxes.
 - `lib/imageExport.ts` — canvas-based opaque pixel redaction and PNG encoding.
 - `lib/types.ts` — shared TypeScript types.
 
@@ -94,6 +96,7 @@ The development server can be stopped with `Ctrl+C`.
 - Multiword or punctuation-heavy detections may have approximate boxes because OCR words are joined with spaces for matching; a union box can include adjacent words. Inspect the overlay and add a manual box where needed.
 - Address detection is a conservative local heuristic, not named-entity recognition. Explicit address labels (such as “Address in Pakistan”) are used to detect the value after the label; unlabeled addresses require stronger house/street/locality cues and usually a number. City names and administrative terms such as Faisalabad, Lahore, Karachi, tehsil, or district do not trigger redaction on their own. Detection is line-based to avoid combining nearby document headings and paragraphs into large redaction regions. It can still miss unfamiliar, Urdu-only, or badly OCR’d addresses, so review suggestions and manually draw a box for anything missed.
 - Detection is a review aid, not a guarantee that an image is safe to share.
+- Face detection uses the YuNet ONNX model with local ONNX Runtime Web inference and retries on overlapping image crops when no face is found in the full image. It may still miss obscured, very small, or rotated faces. Neither the image nor its pixels are sent to a model host. YuNet model source and MIT license: [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet).
 
 ## Testing checklist
 
@@ -101,6 +104,7 @@ The development server can be stopped with `Ctrl+C`.
 - [ ] Drop and select valid PNG and JPEG files.
 - [ ] Confirm unsupported types and files over 15 MB show an error.
 - [ ] Confirm large pixel dimensions are rejected.
+- [ ] Scan images and PDF pages containing faces; verify selected face boxes cover them and the exported redactions are permanent.
 - [ ] Scan a test screenshot containing a sample email, Pakistani mobile/landline numbers in varied formats, a Pakistani address, CNIC-like value, IPv4, URL, and labelled secret.
 - [ ] Toggle a suggested region and verify the overlay/list state remains in sync.
 - [ ] Draw a manual box and check the exported PNG.
@@ -115,6 +119,7 @@ The development server can be stopped with `Ctrl+C`.
 ## Troubleshooting
 
 - **OCR does not start / language data fails:** check the network connection and browser console. Tesseract.js may need to download its worker and English language data.
+- **Face detection does not start:** check the browser console and confirm the app's WASM assets were copied by `npm run dev` or `npm run build`. Use manual boxes if the detector is unavailable or misses a face.
 - **Scan is slow:** use a smaller screenshot; very large images are rejected to reduce memory pressure.
 - **No matches appear:** OCR or regex may not recognize the text. Use the manual rectangle tool.
 - **Redaction misses part of a phrase:** the union of OCR word boxes can be approximate. Draw a larger manual rectangle.

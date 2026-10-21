@@ -15,7 +15,8 @@ export type Category =
   | "Private key"
   | "High-entropy string"
   | "QR code"
-  | "Barcode";
+  | "Barcode"
+  | "Face";
 
 export type Rect = { x: number; y: number; width: number; height: number };
 
@@ -23,7 +24,7 @@ export type Detection = {
   id: string;
   category: Category;
   text: string;
-  confidence: "Pattern match" | "Heuristic";
+  confidence: "Pattern match" | "Heuristic" | "Model detection";
   rect: Rect;
   selected: boolean;
 };

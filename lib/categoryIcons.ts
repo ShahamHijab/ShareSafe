@@ -19,4 +19,5 @@ export const categoryIcons: Record<Category, string> = {
   "High-entropy string": "≈",
   "QR code": "▦",
   Barcode: "▮▯",
+  Face: "☺",
 };
