@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { MoonIcon, ShieldIcon, SunIcon } from "./Icons";
 
@@ -23,13 +24,20 @@ export function ThemeToggle() {
 }
 
 export function Header() {
+  const pathname = usePathname();
   return (
     <header className="site-header">
       <Link className="brand" href="/" aria-label="ShareSafe home">
         <span className="brand-mark"><ShieldIcon /></span>
         <span>ShareSafe</span>
       </Link>
-      <ThemeToggle />
+      <div className="header-actions">
+        <nav className="site-nav" aria-label="Tools">
+          <Link href="/" aria-current={pathname === "/metadata" ? undefined : "page"}>Redact</Link>
+          <Link href="/metadata" aria-current={pathname === "/metadata" ? "page" : undefined}>Remove metadata</Link>
+        </nav>
+        <ThemeToggle />
+      </div>
     </header>
   );
 }

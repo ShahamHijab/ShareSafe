@@ -37,6 +37,16 @@ export default function HomePage() {
             <p>Multi-page documents, scanned or digital.</p>
             <span className="choice-go">Let&apos;s go <ArrowIcon /></span>
           </Link>
+
+          <Link href="/metadata" className="choice choice-metadata">
+            <div className="choice-art" aria-hidden="true">
+              <div className="mini-line w70" /><div className="mini-line w50" /><div className="mini-line w80" />
+              <span className="choice-emoji">🧼</span>
+            </div>
+            <h2>Metadata</h2>
+            <p>Clean image and PDF details without redacting content.</p>
+            <span className="choice-go">Let&apos;s go <ArrowIcon /></span>
+          </Link>
         </div>
 
         <p className="privacy-line"><LockIcon /> No accounts. No uploads. Your files never leave this device.</p>

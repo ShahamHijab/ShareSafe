@@ -4,11 +4,12 @@ A local-first screenshot redaction website built with Next.js, TypeScript, React
 
 ## Features
 
-- Three pages: a chooser at `/`, image redaction at `/image`, PDF redaction at `/pdf`.
+- Three tools: image redaction at `/image`, PDF redaction at `/pdf`, and metadata removal at `/metadata`, with a chooser at `/`.
 - Light and dark mode (follows your system by default; toggle in the header, remembered in this browser).
 - PNG/JPG/JPEG image redaction (15 MB limit; also limits images to 60 megapixels / 12,000 px per side).
 - PDF redaction at `/pdf`: up to 40 MB and 40 pages, local page rendering and English OCR, the same sensitive-pattern checks, review/toggle/delete suggestions, manual redaction boxes, and protected PDF export.
 - PDF export rebuilds a fresh PDF from flattened page images, burning selected redactions into pixels and excluding source metadata, attachments, scripts, forms, annotations, hidden layers, and source text objects.
+- Metadata cleanup at `/metadata` re-encodes PNG/JPG/JPEG images as PNG and removes PDF Info, XMP, and trailer ID metadata while preserving document pages. It does not redact visible content.
 - English OCR using Tesseract.js in the browser with progress feedback and reset/cancel.
 - Face detection in uploaded images and rendered PDF pages. Face boxes are selected for redaction by default and can be reviewed or toggled.
 - Pattern checks for email, Pakistani mobile and common landline formats, likely Pakistani address blocks, CNIC formats, IPv4 addresses, URLs, and common secret/token patterns.
@@ -64,11 +65,20 @@ The development server can be stopped with `Ctrl+C`.
 
 **Trade-off:** exported pages are rasterized and therefore lose searchable/selectable text, links, form fields, annotations, accessibility structure and vector quality. Detection is English-only and can miss details. Review every page and test the output in a separate PDF viewer before sharing. The source PDF is not modified.
 
+## Metadata removal
+
+1. Choose **Remove metadata** in the header or visit `/metadata`.
+2. Select or drop a PNG, JPG, JPEG (up to 15 MB) or PDF (up to 40 MB).
+3. Remove metadata and download the cleaned copy. Images are exported as PNG; PDFs keep their pages and visible content.
+
+Image export re-encodes the pixels to omit source image metadata. PDF export removes the document Info dictionary, XMP metadata entries, and trailer IDs, then saves a new PDF. Metadata embedded inside image data within a PDF may remain. This tool does not remove visible personal information; use the redaction tools for that.
+
 ## Architecture
 
-- `app/page.tsx` — home page where you choose Image or PDF.
+- `app/page.tsx` — home page where you choose a tool.
 - `app/image/page.tsx` — image redaction experience.
 - `app/pdf/page.tsx` — PDF page rendering, local OCR, review UI, manual drawing, flattened PDF export.
+- `app/metadata/page.tsx` — local image/PDF metadata cleanup.
 - `components/` — shared header, theme toggle and icons.
 - `lib/download.ts` — one-click blob download helper.
 - `app/globals.css` — light/dark theme tokens and all styles.
@@ -76,6 +86,7 @@ The development server can be stopped with `Ctrl+C`.
 - `lib/detectPatterns.ts` — deterministic OCR-word text matching and union of word bounding boxes.
 - `lib/faceDetection.ts` — local YuNet/ONNX face detection and padded review boxes.
 - `lib/imageExport.ts` — canvas-based opaque pixel redaction and PNG encoding.
+- `lib/metadata.ts` — image re-encoding and PDF metadata removal.
 - `lib/types.ts` — shared TypeScript types.
 
 ## Privacy and security model
@@ -115,6 +126,7 @@ The development server can be stopped with `Ctrl+C`.
 - [ ] Inspect image export metadata independently if metadata guarantees are important.
 - [ ] Test PDFs with selectable text and scanned pages, multi-page documents, manual boxes, and toggled detections.
 - [ ] Inspect exported PDF metadata and confirm redactions cannot be removed or revealed. Confirm the expected rasterization trade-offs.
+- [ ] Clean a PNG, JPEG, and PDF with metadata, then confirm the visible pixels/pages are preserved and metadata fields are removed.
 
 ## Troubleshooting
 
