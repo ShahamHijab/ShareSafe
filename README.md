@@ -1,22 +1,54 @@
 # ShareSafe
 
-A local-first screenshot redaction website built with Next.js, TypeScript, React, Tesseract.js, and the HTML Canvas API.
+A local-first privacy tool for redacting images and PDFs and for removing file metadata. Built with Next.js, React, TypeScript, Tesseract.js, ONNX Runtime Web, PDF.js, PDF-lib, jsQR, and ZXing WASM.
 
 ## Features
 
-- Three tools: image redaction at `/image`, PDF redaction at `/pdf`, and metadata removal at `/metadata`, with a chooser at `/`.
-- Light and dark mode (follows your system by default; toggle in the header, remembered in this browser).
-- PNG/JPG/JPEG image redaction (15 MB limit; also limits images to 60 megapixels / 12,000 px per side).
-- PDF redaction at `/pdf`: up to 40 MB and 40 pages, local page rendering and English OCR, the same sensitive-pattern checks, review/toggle/delete suggestions, manual redaction boxes, and protected PDF export.
-- PDF export rebuilds a fresh PDF from flattened page images, burning selected redactions into pixels and excluding source metadata, attachments, scripts, forms, annotations, hidden layers, and source text objects.
-- Metadata cleanup at `/metadata` re-encodes PNG/JPG/JPEG images as PNG and removes PDF Info, XMP, and trailer ID metadata while preserving document pages. It does not redact visible content.
-- English OCR using Tesseract.js in the browser with progress feedback and reset/cancel.
-- Face detection in uploaded images and rendered PDF pages. Face boxes are selected for redaction by default and can be reviewed or toggled.
-- Pattern checks for email, Pakistani mobile and common landline formats, likely Pakistani address blocks, CNIC formats, IPv4 addresses, URLs, and common secret/token patterns.
-- Select, deselect, or remove suggested redactions; draw manual rectangle redactions.
-- New PNG output rendered at the original image dimensions with selected rectangles painted as opaque black pixels.
-- No accounts, backend, image upload endpoint, database, analytics, or persistence of image/OCR content.
-- Honest metadata note: export re-encodes the pixels as PNG and does not copy source metadata through this canvas path; metadata stripping is expected, not independently verified.
+- Three browser-based tools:
+  - Image redaction at `/image`
+  - PDF redaction at `/pdf`
+  - Metadata removal at `/metadata`
+- Tool chooser at `/`.
+- Light and dark themes, with system-theme defaults and an in-browser theme preference.
+- PNG, JPG, and JPEG image redaction up to 15 MB, 60 megapixels, or 12,000 pixels per side.
+- PDF redaction up to 40 MB and 40 pages.
+- Local English OCR with normal-layout and sparse-text passes.
+- Local YuNet face detection.
+- QR code and barcode detection using jsQR and ZXing WASM.
+- Pattern and heuristic checks for emails, Pakistani phone numbers and addresses, CNIC values, IP addresses, URLs, bank-account values, private keys, API keys, tokens, JWTs, and high-entropy strings.
+- Review, toggle, and remove automatic detections.
+- Draw manual rectangle redactions.
+- Export selected image redactions as an opaque-black, rasterized PNG.
+- Rebuild PDF exports from flattened page images while excluding source metadata and document objects.
+- Remove image metadata by PNG re-encoding and remove PDF Info, XMP, and trailer ID metadata while preserving pages.
+- No accounts, backend, upload endpoint, database, analytics, or persistent storage of OCR/image content.
+
+## How It Works
+
+### Image redaction
+
+An uploaded image is loaded through a browser object URL. ShareSafe then:
+
+1. Validates the file type and size.
+2. Detects faces with the local YuNet ONNX model.
+3. Scans QR codes and barcodes with local browser/WASM decoders.
+4. Preprocesses a copy for OCR and runs two Tesseract passes.
+5. Maps OCR word boxes back to the original image dimensions.
+6. Combines text, face, QR, and barcode detections for review.
+
+The review UI lets users deselect false positives or remove detections. Manual rectangles can be added by dragging over the preview. Export draws every selected rectangle onto a fresh canvas and encodes the original pixels as a new PNG.
+
+### PDF redaction
+
+PDF.js renders each source page to a local canvas. The app runs OCR and the other detectors against the rendered pixels. The export creates a fresh PDF with PDF-lib and embeds each flattened page as a PNG.
+
+The exported PDF intentionally excludes source text objects, annotations, forms, scripts, attachments, hidden layers, metadata, and document links. Redactions cannot be toggled or revealed in the export because selected rectangles are already burned into the page pixels.
+
+### Metadata removal
+
+PNG/JPG/JPEG files are drawn into a fresh canvas and re-encoded as PNG. PDF files are loaded with `updateMetadata: false`; document Info, catalog Metadata references, and trailer IDs are removed before the file is saved again.
+
+This tool does not redact visible names, text, faces, or other sensitive content. Metadata embedded inside an image that is itself embedded in a PDF may remain.
 
 ## Requirements
 
@@ -83,11 +115,14 @@ Image export re-encodes the pixels to omit source image metadata. PDF export rem
 - `lib/download.ts` — one-click blob download helper.
 - `app/globals.css` — light/dark theme tokens and all styles.
 - `app/layout.tsx` — root layout and page metadata.
+- `lib/codeScan.ts` — browser QR/barcode decoding and detection merging.
+- `lib/codeLocate.ts` — shape-based fallback detection for unreadable codes.
 - `lib/detectPatterns.ts` — deterministic OCR-word text matching and union of word bounding boxes.
 - `lib/faceDetection.ts` — local YuNet/ONNX face detection and padded review boxes.
 - `lib/imageExport.ts` — canvas-based opaque pixel redaction and PNG encoding.
 - `lib/metadata.ts` — image re-encoding and PDF metadata removal.
 - `lib/types.ts` — shared TypeScript types.
+- `tests/` — unit and fixture-based coverage for text patterns, code detection, face boxes, and metadata removal.
 
 ## Privacy and security model
 
@@ -111,7 +146,24 @@ Image export re-encodes the pixels to omit source image metadata. PDF export rem
 
 ## Testing checklist
 
-- [ ] Run `npm run typecheck` and `npm run build`.
+Run the project checks:
+
+```powershell
+npm run typecheck
+npm test
+npm run build
+```
+
+The automated tests cover:
+
+- QR, barcode, and unreadable-code detection.
+- Code locating on difficult, rotated, damaged, blurred, and tiny fixtures.
+- Face-box padding, edge clamping, and YuNet output decoding.
+- Email, phone, CNIC, address, URL, IP, secret, JWT, private-key, and entropy patterns.
+- PDF metadata removal while preserving page count and dimensions.
+
+For manual verification:
+
 - [ ] Drop and select valid PNG and JPEG files.
 - [ ] Confirm unsupported types and files over 15 MB show an error.
 - [ ] Confirm large pixel dimensions are rejected.
@@ -142,8 +194,8 @@ Image export re-encodes the pixels to omit source image metadata. PDF export rem
 
 - No local named-entity recognition for names or addresses.
 - No moving/resizing existing rectangles; delete and redraw a manual rectangle if placement needs correction.
-- No automated unit or browser end-to-end tests are included.
-- Metadata removal has not been independently verified.
+- No browser end-to-end test suite is included.
+- Metadata removal and export output may require independent verification for high-stakes use.
 - No Urdu OCR, batch file processing, extension, accounts, cloud storage, or deployment configuration.
 
 ### Screenshot OCR improvements
