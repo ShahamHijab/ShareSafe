@@ -64,8 +64,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .site-header { max-width: 1180px; margin: 0 auto; padding: 18px 24px; display: flex; align-items: center; justify-content: space-between; }
 .header-actions { display: flex; align-items: center; gap: 20px; }
 .site-nav { display: flex; align-items: center; gap: 6px; }
-.site-nav a { padding: 7px 12px; border: 2px solid transparent; border-radius: 12px; color: var(--muted); font-size: 14px; font-weight: 800; }
-.site-nav a:hover, .site-nav a[aria-current="page"] { color: var(--ink); background: var(--surface-2); border-color: var(--edge); }
+.site-nav a, .nav-dropdown > summary { padding: 7px 12px; border: 2px solid transparent; border-radius: 12px; color: var(--muted); font-size: 14px; font-weight: 800; }
+.site-nav a:hover, .site-nav a[aria-current="page"], .nav-dropdown > summary:hover, .nav-dropdown[open] > summary, .nav-dropdown > summary.nav-active { color: var(--ink); background: var(--surface-2); border-color: var(--edge); }
+.nav-dropdown { position: relative; }
+.nav-dropdown > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.nav-dropdown > summary::-webkit-details-marker { display: none; }
+.nav-dropdown > summary::after { content: ""; width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform .15s; }
+.nav-dropdown[open] > summary::after { transform: rotate(225deg) translate(-1px, -1px); }
+.nav-dropdown-menu { position: absolute; z-index: 20; top: calc(100% + 8px); left: 0; display: grid; gap: 4px; min-width: 190px; padding: 8px; border: 2px solid var(--edge); border-radius: 16px; background: var(--surface); box-shadow: 4px 4px 0 var(--shadow-c); }
+.nav-dropdown-menu a { display: block; white-space: nowrap; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 24px; letter-spacing: -.5px; }
 .brand-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 13px; background: var(--yellow); color: #1e1a33; border: 2.5px solid var(--edge); box-shadow: 3px 3px 0 var(--shadow-c); transform: rotate(-6deg); transition: transform .2s; }
 .brand:hover .brand-mark { transform: rotate(6deg) scale(1.06); }
@@ -255,7 +262,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .site-header { flex-wrap: wrap; }
   .header-actions { display: contents; }
   .site-nav { order: 2; flex: 1 0 100%; justify-content: center; gap: 0; }
-  .site-nav a { padding: 7px 8px; font-size: 12px; }
+  .site-nav a, .nav-dropdown > summary { padding: 7px 8px; font-size: 12px; }
   .theme-toggle { order: 1; }
   .tool-title { flex-wrap: wrap; }
   .tool-emoji { width: 52px; height: 52px; font-size: 28px; }
