@@ -14,6 +14,14 @@ export type Category =
   | "JWT"
   | "Private key"
   | "High-entropy string"
+  | "Card number"
+  | "Date of birth"
+  | "Passport number"
+  | "Driving licence"
+  | "National ID"
+  | "Licence plate"
+  | "Signature"
+  | "Custom rule"
   | "QR code"
   | "Barcode"
   | "Face";
@@ -27,4 +35,11 @@ export type Detection = {
   confidence: "Pattern match" | "Heuristic" | "Model detection";
   rect: Rect;
   selected: boolean;
+  /** Name of the user-defined rule that produced this detection (category "Custom rule"). */
+  ruleName?: string;
 };
+
+/** Title shown for a detection in review lists. */
+export function detectionTitle(d: Pick<Detection, "category" | "ruleName">): string {
+  return d.category === "Custom rule" && d.ruleName ? `Custom rule · ${d.ruleName}` : d.category;
+}

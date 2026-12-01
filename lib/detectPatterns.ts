@@ -1,18 +1,15 @@
 import { COMMON_ENGLISH } from "./englishWords";
 import { assessToken, trimToken } from "./entropy";
-import type { Category, Detection, Rect } from "./types";
+import { labeledIdRules, plateRules, strongIdRules } from "./idPatterns";
+import type { PatternRule } from "./rules";
+import type { Detection, Rect } from "./types";
 
 export type OCRWord = {
   text: string;
   bbox: { x0: number; y0: number; x1: number; y1: number };
 };
 
-type Rule = {
-  category: Category;
-  regex: RegExp;
-  confidence: Detection["confidence"];
-  validate?: (match: string) => boolean;
-};
+type Rule = PatternRule;
 
 const rules: Rule[] = [
   // --- Provider-specific secrets. These come first because they are the most specific rules: a token
@@ -50,6 +47,8 @@ const rules: Rule[] = [
     confidence: "Pattern match",
   },
   { category: "Email", regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, confidence: "Pattern match" },
+  // Payment cards and checksum-validated national IDs run before the phone/CNIC rules so they keep their own label.
+  ...strongIdRules,
   {
     category: "Pakistan phone",
     // Accept OCR splitting digits into separate words, and common separators
@@ -100,6 +99,9 @@ const rules: Rule[] = [
     confidence: "Heuristic",
     validate: (value) => value.replace(/\D/g, "").length >= 8,
   },
+  // Labelled identity values (date of birth, passport, driving licence, national ID, plates).
+  ...labeledIdRules,
+  ...plateRules,
   {
     category: "IP address",
     regex: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
@@ -230,6 +232,10 @@ function union(words: OCRWord[]): Rect {
   return { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xe) - Math.min(...xs), height: Math.max(...ye) - Math.min(...ys) };
 }
 
+
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
 
 function mostlyInside(inner: Rect, outer: Rect, threshold = 0.8): boolean {
   const w = Math.max(0, Math.min(inner.x + inner.width, outer.x + outer.width) - Math.max(inner.x, outer.x));
@@ -598,17 +604,23 @@ function entropyDetections(words: OCRWord[], existing: Detection[]): Detection[]
   return found;
 }
 
-export function detectPatterns(words: OCRWord[]): Detection[] {
+export type DetectOptions = {
+  /** User-defined rules (already compiled with toPatternRules). They run first, so their label wins. */
+  customRules?: PatternRule[];
+};
+
+export function detectPatterns(words: OCRWord[], options: DetectOptions = {}): Detection[] {
   const usable = words.filter((word) => word.text.trim());
   const text = usable.map((word) => word.text).join(" ");
   const detections: Detection[] = [];
-  for (const rule of rules) {
+  for (const rule of [...(options.customRules ?? []), ...rules]) {
     rule.regex.lastIndex = 0;
     for (const match of text.matchAll(rule.regex)) {
       const value = match[0];
-      if (rule.validate && !rule.validate(value)) continue;
       const start = match.index ?? 0;
       const end = start + value.length;
+      if (rule.validate && !rule.validate(value, { text, start, end })) continue;
+      if (!value.trim()) continue;
       let cursor = 0;
       const matchedWords = usable.filter((word) => {
         const wordStart = cursor;
@@ -618,7 +630,9 @@ export function detectPatterns(words: OCRWord[]): Detection[] {
       });
       if (!matchedWords.length) continue;
       const rect = union(matchedWords);
-      const duplicate = detections.some((d) => d.category === rule.category && d.text.toLowerCase() === value.toLowerCase());
+      // Only skip a repeat that sits on top of an existing box. The same value printed twice on a page must be
+      // boxed twice: matching on text alone would leave the second copy visible in the export.
+      const duplicate = detections.some((d) => d.category === rule.category && d.text.toLowerCase() === value.toLowerCase() && rectsOverlap(rect, d.rect));
       if (duplicate) continue;
       // Skip a match that sits (almost) entirely inside a box we already have, so two rules
       // firing on the same text never produce stacked or extra redaction boxes.
@@ -630,6 +644,7 @@ export function detectPatterns(words: OCRWord[]): Detection[] {
         confidence: rule.confidence,
         rect,
         selected: true,
+        ...(rule.ruleName ? { ruleName: rule.ruleName } : {}),
       });
     }
   }
@@ -649,6 +664,30 @@ export function detectPatterns(words: OCRWord[]): Detection[] {
   detections.push(...nameDetections(usable, detections));
   detections.push(...entropyDetections(usable, detections));
   return detections;
+}
+
+export type TextSpan = { start: number; end: number; category: Detection["category"]; text: string; confidence: Detection["confidence"]; ruleName?: string };
+
+/**
+ * Run the same detectors over plain text (a Word paragraph, a spreadsheet cell) instead of OCR output.
+ * The text is split into words whose x-range is their character range, so a detection's rect maps straight
+ * back to character offsets. Detection works per call, i.e. per paragraph or cell, and never across them.
+ * Spans are whole-word: if a pattern matches part of a word, the whole word is covered (the safe direction).
+ */
+export function detectInText(text: string, options: DetectOptions = {}): TextSpan[] {
+  const words: OCRWord[] = [];
+  for (const match of text.matchAll(/\S+/g)) {
+    const start = match.index ?? 0;
+    words.push({ text: match[0], bbox: { x0: start, y0: 0, x1: start + match[0].length, y1: 12 } });
+  }
+  if (!words.length) return [];
+  const spans: TextSpan[] = [];
+  for (const d of detectPatterns(words, options)) {
+    const start = Math.max(0, Math.round(d.rect.x));
+    const end = Math.min(text.length, Math.round(d.rect.x + d.rect.width));
+    if (end > start) spans.push({ start, end, category: d.category, text: text.slice(start, end), confidence: d.confidence, ruleName: d.ruleName });
+  }
+  return spans.sort((a, b) => a.start - b.start);
 }
 
 export function createManualDetection(rect: Rect): Detection {

@@ -39,6 +39,13 @@ export async function stripPdfMetadata(bytes: Uint8Array): Promise<Uint8Array> {
     object.delete(metadataKey);
   }
 
+  // Annotations (comments, highlights, stamps) carry the author's name (/T) and edit dates (/M, /CreationDate).
+  for (const [, object] of document.context.enumerateIndirectObjects()) {
+    if (object instanceof PDFDict && object.has(PDFName.of("Rect")) && object.has(PDFName.of("Subtype"))) {
+      for (const key of ["T", "M", "CreationDate"]) object.delete(PDFName.of(key));
+    }
+  }
+
   const info = document.context.trailerInfo.Info;
   if (info instanceof PDFRef) metadataRefs.add(info);
   document.context.trailerInfo.Info = undefined;

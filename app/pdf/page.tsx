@@ -1,15 +1,22 @@
 "use client";
 
 import { ChangeEvent, PointerEvent, useEffect, useRef, useState } from "react";
-import { createWorker } from "tesseract.js";
 import { Header } from "@/components/Header";
+import { CustomRulesPanel } from "@/components/CustomRulesPanel";
 import { DownloadIcon, LockIcon, PenIcon, RefreshIcon, ShieldIcon, UploadIcon } from "@/components/Icons";
+import { OfficeRedactor } from "@/components/OfficeRedactor";
+import { VerifyPanel, viewFromReport, type VerifyView } from "@/components/VerifyPanel";
 import { categoryIcons } from "@/lib/categoryIcons";
-import { codeDetections, mergeCodeDetections, scanCodes } from "@/lib/codeScan";
-import { detectPatterns, type OCRWord } from "@/lib/detectPatterns";
+import { useCustomRules } from "@/lib/customRulesStore";
+import type { OCRWord } from "@/lib/detectPatterns";
 import { downloadBlob } from "@/lib/download";
-import { detectFaces } from "@/lib/faceDetection";
-import type { Detection, Rect } from "@/lib/types";
+import { paintRedactions } from "@/lib/imageExport";
+import { MAX_OFFICE_BYTES, officeKindOf } from "@/lib/ooxml";
+import { loadPdfjs } from "@/lib/pdfjs";
+import { createOcrWorker, customDetections, scanSource } from "@/lib/scanPipeline";
+import { detectionTitle, type Detection, type Rect } from "@/lib/types";
+import type { VerifyReport } from "@/lib/verify";
+import { inspectExportedPdf, verifyCanvas } from "@/lib/verifyExport";
 
 type PageData = {
   number: number;
@@ -17,6 +24,7 @@ type PageData = {
   height: number;
   canvas: HTMLCanvasElement;
   detections: Detection[];
+  words: { primary: OCRWord[]; sparse: OCRWord[] };
 };
 
 const MAX_BYTES = 40 * 1024 * 1024;
@@ -36,6 +44,24 @@ export default function PdfPage() {
   const generation = useRef(0);
   const origins = useRef<Record<number, { x: number; y: number }>>({});
   const canvases = useRef<Record<number, HTMLCanvasElement | null>>({});
+  const [officeFile, setOfficeFile] = useState<File | null>(null);
+  const { rules: customRules } = useCustomRules();
+  const customRulesRef = useRef(customRules);
+  const [verifyView, setVerifyView] = useState<VerifyView | null>(null);
+  const [verifyRunning, setVerifyRunning] = useState(false);
+  const [verifyMessage, setVerifyMessage] = useState("");
+  const [verifyError, setVerifyError] = useState("");
+
+  // Editing a rule re-applies it to the stored OCR text of every page. No new scan is needed.
+  useEffect(() => {
+    customRulesRef.current = customRules;
+    setPages((items) => items.map((page) => {
+      const kept = page.detections.filter((d) => d.category !== "Custom rule");
+      const previous = new Map(page.detections.filter((d) => d.category === "Custom rule").map((d) => [d.text.toLowerCase() + d.ruleName, d.selected]));
+      const fresh = customDetections(page.words.primary, page.words.sparse, customRules, `p${page.number}-custom`).map((d) => ({ ...d, selected: previous.get(d.text.toLowerCase() + d.ruleName) ?? true }));
+      return { ...page, detections: [...kept, ...fresh] };
+    }));
+  }, [customRules]);
 
   useEffect(() => () => {
     generation.current++;
@@ -44,23 +70,25 @@ export default function PdfPage() {
 
   async function loadPdf(file?: File) {
     if (!file) return;
+    if (officeKindOf(file.name) === "docx" || officeKindOf(file.name) === "xlsx") {
+      if (file.size > MAX_OFFICE_BYTES) { setError("This file is over 25 MB. Choose a smaller file."); return; }
+      setError(""); setOfficeFile(file); return;
+    }
     if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
-      setError("Choose a PDF file."); return;
+      setError("Choose a PDF, Word (.docx) or Excel (.xlsx) file."); return;
     }
     if (file.size > MAX_BYTES) { setError("This PDF is over 40 MB. Choose a smaller file."); return; }
     const run = ++generation.current;
     if (workerRef.current) { await workerRef.current.terminate().catch(() => undefined); workerRef.current = null; }
     setFileName(file.name); setPages([]); setError(""); setBusy(true); setManualPage(null); setDone(false);
+    setVerifyView(null); setVerifyError(""); setVerifyRunning(false);
     setProgress("Opening your PDF…");
     try {
-      const pdfjs = await import("pdfjs-dist/legacy/build/pdf");
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const pdfjsAny = pdfjs as any;
-      pdfjsAny.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsAny.version}/pdf.worker.min.js`;
+      const pdfjsAny = await loadPdfjs();
       const bytes = await file.arrayBuffer();
       const pdf = await pdfjsAny.getDocument({ data: bytes, isEvalSupported: false, useSystemFonts: true }).promise;
       if (pdf.numPages > MAX_PAGES) throw new Error(`This PDF has ${pdf.numPages} pages. The local editor supports up to ${MAX_PAGES}.`);
-      const worker = await createWorker("eng", 1);
+      const worker = await createOcrWorker();
       workerRef.current = worker;
       const result: PageData[] = [];
       let barcodeEngineDown = false;
@@ -76,28 +104,16 @@ export default function PdfPage() {
         if (!ctx) throw new Error("Could not render a PDF page.");
         ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport, background: "#ffffff" }).promise;
-        let faces: Detection[] = [];
-        try {
-          faces = await detectFaces(canvas, `p${pageNo}-face`);
-        } catch (error) {
-          faceDetectionError = error instanceof Error ? error.message : String(error);
-        }
-        if (run !== generation.current) { await worker.terminate(); return; }
-        // QR codes and barcodes on the page, found from pixels (OCR cannot read them).
-        let codes: Detection[] = [];
-        try {
-          const scan = await scanCodes(canvas, { isCancelled: () => run !== generation.current });
-          if (scan.barcodeEngine === "unavailable") barcodeEngineDown = true;
-          codes = codeDetections(scan.hits).map((d) => ({ ...d, id: `p${pageNo}-${d.id}` }));
-        } catch { barcodeEngineDown = true; }
-        const ocr = await worker.recognize(canvas);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const words: OCRWord[] = (ocr.data.words ?? []).filter((w: any) => w.text.trim()).map((w: any) => ({
-          text: w.text.trim(), bbox: { x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 },
-        }));
-        const textFound = detectPatterns(words).map((d, i) => ({ ...d, id: `p${pageNo}-${i}-${d.id}`, selected: true }));
-        const found = [...mergeCodeDetections(textFound, codes), ...faces];
-        result.push({ number: pageNo, width: canvas.width, height: canvas.height, canvas, detections: found });
+        const outcome = await scanSource(worker, canvas, {
+          passes: 1,
+          idPrefix: `p${pageNo}`,
+          customRules: customRulesRef.current,
+          isCancelled: () => run !== generation.current,
+        });
+        if (!outcome || run !== generation.current) { await worker.terminate(); return; }
+        if (outcome.barcodeEngine === "unavailable") barcodeEngineDown = true;
+        if (outcome.faceError) faceDetectionError = outcome.faceError;
+        result.push({ number: pageNo, width: canvas.width, height: canvas.height, canvas, detections: outcome.detections, words: outcome.words });
       }
       await worker.terminate(); workerRef.current = null;
       if (run !== generation.current) return;
@@ -155,6 +171,31 @@ export default function PdfPage() {
     setManualPage(null);
   }
 
+  async function runVerify(bytes: Uint8Array, composites: HTMLCanvasElement[], snapshot: Detection[][]) {
+    setVerifyRunning(true); setVerifyView(null); setVerifyError(""); setVerifyMessage("Checking the exported PDF…");
+    let worker: Awaited<ReturnType<typeof createOcrWorker>> | null = null;
+    try {
+      const extraChecks = await inspectExportedPdf(bytes);
+      worker = await createOcrWorker();
+      const combined: VerifyReport = { blackout: { boxes: 0, ok: 0, failures: [] }, findings: [], rescanned: true, extraChecks };
+      for (let i = 0; i < composites.length; i++) {
+        setVerifyMessage(`Re-scanning page ${i + 1} of ${composites.length}…`);
+        const report = await verifyCanvas(composites[i], snapshot[i], { worker, customRules: customRulesRef.current, idPrefix: `v${i + 1}` });
+        combined.blackout.boxes += report.blackout.boxes;
+        combined.blackout.ok += report.blackout.ok;
+        combined.blackout.failures.push(...report.blackout.failures);
+        combined.findings.push(...report.findings.map((f) => ({ ...f, text: `Page ${i + 1} · ${f.text}` })));
+        if (!report.rescanned) { combined.rescanned = false; combined.note = report.note; }
+      }
+      setVerifyView(viewFromReport(combined));
+    } catch (e) {
+      setVerifyError(e instanceof Error ? e.message : "Verification could not run.");
+    } finally {
+      if (worker) await worker.terminate().catch(() => undefined);
+      setVerifyRunning(false);
+    }
+  }
+
   async function exportPdf() {
     if (!pages.length || !pages.some((p) => p.detections.some((d) => d.selected))) return;
     setError("");
@@ -162,13 +203,16 @@ export default function PdfPage() {
       const { PDFDocument } = await import("pdf-lib");
       // Fresh document: no source metadata, attachments, annotations, forms or text objects are copied.
       const out = await PDFDocument.create({ updateMetadata: false });
+      const composites: HTMLCanvasElement[] = [];
+      const snapshot: Detection[][] = [];
       for (const page of pages) {
         const canvas = document.createElement("canvas");
         canvas.width = page.width; canvas.height = page.height;
-        const ctx = canvas.getContext("2d"); if (!ctx) throw new Error("Could not prepare page for export.");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true }); if (!ctx) throw new Error("Could not prepare page for export.");
         ctx.drawImage(page.canvas, 0, 0);
-        ctx.fillStyle = "#000000";
-        for (const d of page.detections) if (d.selected) ctx.fillRect(d.rect.x, d.rect.y, d.rect.width, d.rect.height);
+        paintRedactions(ctx, page.detections, canvas.width, canvas.height);
+        composites.push(canvas);
+        snapshot.push(page.detections.map((d) => ({ ...d })));
         const png = await canvasToBytes(canvas);
         const embedded = await out.embedPng(png);
         const pdfPage = out.addPage([page.width, page.height]);
@@ -178,6 +222,7 @@ export default function PdfPage() {
       downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), `${fileName.replace(/\.pdf$/i, "") || "sharesafe"}-protected.pdf`);
       setDone(true);
       setProgress("Saved! Pages were flattened and rebuilt, so redactions can't be undone.");
+      void runVerify(bytes, composites, snapshot);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not export this PDF."); }
   }
 
@@ -185,7 +230,10 @@ export default function PdfPage() {
     generation.current++;
     if (workerRef.current) { void workerRef.current.terminate(); workerRef.current = null; }
     setPages([]); setFileName(""); setError(""); setProgress(""); setBusy(false); setManualPage(null); setDraft(null); setDone(false);
+    setOfficeFile(null); setVerifyView(null); setVerifyError(""); setVerifyRunning(false);
   }
+
+  if (officeFile) return <OfficeRedactor file={officeFile} onReset={() => setOfficeFile(null)} />;
 
   const totalSelected = pages.reduce((n, p) => n + p.detections.filter((d) => d.selected).length, 0);
 
@@ -195,11 +243,12 @@ export default function PdfPage() {
       <div className="tool-wrap">
         <div className="tool-title">
           <span className="tool-emoji">📄</span>
-          <div><h1>PDF redaction</h1><p>Scan every page, pick what to hide, download a clean copy.</p></div>
+          <div><h1>PDF &amp; Office redaction</h1><p>PDFs, Word and Excel files. Pick what to hide, download a clean copy.</p></div>
           {(pages.length > 0 || busy) && <button className="btn btn-ghost" onClick={reset}><RefreshIcon /> Start over</button>}
         </div>
 
         <p className="metadata-note"><ShieldIcon /> Source metadata is removed from every export.</p>
+        <CustomRulesPanel />
 
         {!pages.length ? (
           <div className={`dropzone ${dragging ? "is-dragging" : ""}`}
@@ -208,11 +257,11 @@ export default function PdfPage() {
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
             onDrop={(e) => { e.preventDefault(); setDragging(false); if (!busy) void loadPdf(e.dataTransfer.files?.[0]); }}>
             <div className="drop-icon">{busy ? <div className="spinner" /> : <UploadIcon />}</div>
-            <h2>{busy ? "Reading your PDF…" : "Drop your PDF here"}</h2>
-            <p>{busy ? progress : "Up to 40 MB · 40 pages"}</p>
+            <h2>{busy ? "Reading your PDF…" : "Drop your PDF, Word or Excel file here"}</h2>
+            <p>{busy ? progress : "PDF up to 40 MB · 40 pages  ·  .docx and .xlsx up to 25 MB"}</p>
             {busy ? <div className="progress-track"><div className="progress-indeterminate" /></div> : (
-              <label className="btn btn-primary file-btn">Choose a PDF
-                <input type="file" accept="application/pdf,.pdf" onChange={(e: ChangeEvent<HTMLInputElement>) => { void loadPdf(e.target.files?.[0]); e.target.value = ""; }} />
+              <label className="btn btn-primary file-btn">Choose a file
+                <input aria-label="Choose a PDF, Word or Excel file" type="file" accept="application/pdf,.pdf,.docx,.xlsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e: ChangeEvent<HTMLInputElement>) => { void loadPdf(e.target.files?.[0]); e.target.value = ""; }} />
               </label>
             )}
             <span className="drop-note"><LockIcon /> Processed locally. Nothing is uploaded.</span>
@@ -226,6 +275,7 @@ export default function PdfPage() {
             </div>
             {error && <div className="alert alert-error" role="alert">{error}</div>}
             {progress && <p className={`status ${done ? "status-ok" : ""}`} role="status">{progress}</p>}
+            <VerifyPanel running={verifyRunning} message={verifyMessage} view={verifyView} error={verifyError} />
 
             <div className="pdf-pages">
               {pages.map((page) => (
@@ -242,8 +292,8 @@ export default function PdfPage() {
                     style={{ touchAction: manualPage === page.number ? "none" : "auto" }}>
                     <canvas ref={(el) => { canvases.current[page.number] = el; if (el) { const c = el.getContext("2d"); if (c) c.drawImage(page.canvas, 0, 0); } }} width={page.width} height={page.height} />
                     {page.detections.map((d) => (
-                      <button key={d.id} title={`${d.category}: ${d.text}`}
-                        aria-label={`${d.selected ? "Selected" : "Unselected"} ${d.category} ${d.text}`}
+                      <button key={d.id} title={`${detectionTitle(d)}: ${d.text}`}
+                        aria-label={`${d.selected ? "Selected" : "Unselected"} ${detectionTitle(d)} ${d.text}`}
                         onPointerDown={(e) => { if (manualPage === page.number) e.stopPropagation(); }}
                         onClick={() => { if (manualPage !== page.number) toggle(page.number, d.id); }}
                         className={`redaction-overlay ${d.selected ? "is-selected" : "is-unselected"}`}
@@ -257,7 +307,7 @@ export default function PdfPage() {
                         <button key={d.id} className={`det ${d.selected ? "on" : ""}`} onClick={() => toggle(page.number, d.id)}>
                           <span className="det-check">{d.selected ? "✓" : ""}</span>
                           <span className="det-icon">{categoryIcons[d.category]}</span>
-                          <span className="det-copy"><strong>{d.category}</strong><span title={d.text}>{d.text}</span></span>
+                          <span className="det-copy"><strong>{detectionTitle(d)}</strong><span title={d.text}>{d.text}</span></span>
                         </button>
                       ))}
                     </div>

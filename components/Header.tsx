@@ -33,8 +33,9 @@ export function Header() {
       </Link>
       <div className="header-actions">
         <nav className="site-nav" aria-label="Tools">
-          <Link href="/" aria-current={pathname === "/metadata" ? undefined : "page"}>Redact</Link>
-          <Link href="/metadata" aria-current={pathname === "/metadata" ? "page" : undefined}>Remove metadata</Link>
+          <Link href="/" aria-current={["/", "/image", "/pdf"].includes(pathname) ? "page" : undefined}>Redact</Link>
+          <Link href="/batch" aria-current={pathname === "/batch" ? "page" : undefined}>Batch</Link>
+          <Link href="/metadata" aria-current={pathname === "/metadata" ? "page" : undefined}>Metadata</Link>
         </nav>
         <ThemeToggle />
       </div>

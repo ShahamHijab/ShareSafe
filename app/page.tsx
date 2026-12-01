@@ -33,8 +33,19 @@ export default function HomePage() {
               <div className="mini-bar bar-1" /><div className="mini-bar bar-2" />
               <span className="choice-emoji">📄</span>
             </div>
-            <h2>PDF</h2>
-            <p>Multi-page documents, scanned or digital.</p>
+            <h2>PDF &amp; Office</h2>
+            <p>PDFs, Word and Excel files, with real text redaction.</p>
+            <span className="choice-go">Let&apos;s go <ArrowIcon /></span>
+          </Link>
+
+          <Link href="/batch" className="choice choice-batch">
+            <div className="choice-art" aria-hidden="true">
+              <div className="mini-line w70" /><div className="mini-line w40" />
+              <div className="mini-bar bar-1" /><div className="mini-bar bar-2" />
+              <span className="choice-emoji">🗂️</span>
+            </div>
+            <h2>Batch</h2>
+            <p>Many screenshots at once. Review them, download one ZIP.</p>
             <span className="choice-go">Let&apos;s go <ArrowIcon /></span>
           </Link>
 
@@ -44,7 +55,7 @@ export default function HomePage() {
               <span className="choice-emoji">🧼</span>
             </div>
             <h2>Metadata</h2>
-            <p>Clean image and PDF details without redacting content.</p>
+            <p>See what any file is hiding, then clean it. Images, PDF, Office.</p>
             <span className="choice-go">Let&apos;s go <ArrowIcon /></span>
           </Link>
         </div>
